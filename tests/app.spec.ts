@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { selectEngine, type EngineName } from './helpers';
 
 async function waitReady(page: Page): Promise<void> {
   await page.waitForSelector('#boot-banner[hidden]', { timeout: 60_000, state: 'attached' });
@@ -20,7 +21,9 @@ test('settings menu opens, closes on Escape and outside click', async ({ page })
 
   await page.locator('#settings-btn').click();
   await expect(menu).toBeVisible();
-  await expect(page.locator('#opt-inference')).toBeVisible();
+  // A fresh visit runs shacler: its settings show, pySHACL's stay hidden.
+  await expect(page.locator('#opt-details')).toBeVisible();
+  await expect(page.locator('#opt-inference')).toBeHidden();
 
   await page.keyboard.press('Escape');
   await expect(menu).toBeHidden();
@@ -29,6 +32,11 @@ test('settings menu opens, closes on Escape and outside click', async ({ page })
   await expect(menu).toBeVisible();
   await page.locator('#validate-btn').click();
   await expect(menu).toBeHidden();
+
+  await selectEngine(page, 'pyshacl');
+  await page.locator('#settings-btn').click();
+  await expect(page.locator('#opt-inference')).toBeVisible();
+  await expect(page.locator('#opt-details')).toBeHidden();
 });
 
 test('sh:sparql example produces the expected violation card', async ({ page }) => {
@@ -46,6 +54,8 @@ test('sh:sparql example produces the expected violation card', async ({ page }) 
 test('Clear during an in-flight run discards its late result', async ({ page }) => {
   await page.goto('.');
   await waitReady(page);
+  // pySHACL takes over a second on this example, which gives Clear time to win.
+  await selectEngine(page, 'pyshacl');
 
   // Selecting an example starts a validation that takes over a second;
   // clearing immediately must win: the late result may not repaint anything.
@@ -114,6 +124,7 @@ test('boots to an empty canvas; Clear returns to it after an example', async ({ 
 test('toggling advanced off removes the SPARQL-target violation', async ({ page }) => {
   await page.goto('.');
   await waitReady(page);
+  await selectEngine(page, 'pyshacl');
   await page.locator('#examples-select').selectOption({ label: 'SPARQL-based target' });
   await waitValidated(page);
   await expect(page.locator('#conforms-banner')).toContainText('Does not conform');
@@ -128,18 +139,23 @@ test('toggling advanced off removes the SPARQL-target violation', async ({ page 
   await expect(page.locator('#conforms-banner')).toContainText('Conforms');
 });
 
-test('sh:SPARQLRule example materializes triples a plain shape then reports on', async ({ page }) => {
-  await page.goto('.');
-  await waitReady(page);
-  await page.locator('#examples-select').selectOption({ label: 'sh:SPARQLRule' });
-  await waitValidated(page);
-  const banner = await page.locator('#conforms-banner').textContent();
-  expect(banner).toContain('Does not conform');
-  expect(banner).toContain('1 violation');
-  const cards = await page.locator('#tab-cards').textContent();
-  expect(cards).toContain('http://example.org/Kid');
-  expect(cards).not.toContain('http://example.org/Alice');
-});
+for (const engine of ['shacler', 'pyshacl'] as EngineName[]) {
+  test(`sh:SPARQLRule example materializes triples a plain shape then reports on (${engine})`, async ({
+    page,
+  }) => {
+    await page.goto('.');
+    await waitReady(page);
+    await selectEngine(page, engine);
+    await page.locator('#examples-select').selectOption({ label: 'sh:SPARQLRule' });
+    await waitValidated(page);
+    const banner = await page.locator('#conforms-banner').textContent();
+    expect(banner).toContain('Does not conform');
+    expect(banner).toContain('1 violation');
+    const cards = await page.locator('#tab-cards').textContent();
+    expect(cards).toContain('http://example.org/Kid');
+    expect(cards).not.toContain('http://example.org/Alice');
+  });
+}
 
 test('bad turtle shows a parse error without crashing the worker', async ({ page }) => {
   await page.goto('.');
@@ -163,17 +179,23 @@ test('bad turtle shows a parse error without crashing the worker', async ({ page
   await expect(page.locator('#conforms-banner')).toContainText('Does not conform');
 });
 
-test('a normal validation run produces zero CSP/Trusted-Types console violations', async ({ page }) => {
-  const violations: string[] = [];
-  page.on('console', (msg) => {
-    if (/Content[- ]Security[- ]Policy|Trusted ?Types?/i.test(msg.text())) violations.push(msg.text());
+for (const engine of ['shacler', 'pyshacl'] as EngineName[]) {
+  test(`a normal validation run produces zero CSP/Trusted-Types console violations (${engine})`, async ({
+    page,
+  }) => {
+    const violations: string[] = [];
+    page.on('console', (msg) => {
+      if (/Content[- ]Security[- ]Policy|Trusted ?Types?/i.test(msg.text()))
+        violations.push(msg.text());
+    });
+    await page.goto('.');
+    await waitReady(page);
+    await selectEngine(page, engine);
+    await page.locator('#examples-select').selectOption({ label: 'sh:sparql constraint' });
+    await waitValidated(page);
+    expect(violations, violations.join('\n')).toEqual([]);
   });
-  await page.goto('.');
-  await waitReady(page);
-  await page.locator('#examples-select').selectOption({ label: 'sh:sparql constraint' });
-  await waitValidated(page);
-  expect(violations, violations.join('\n')).toEqual([]);
-});
+}
 
 async function fragmentFor(page: Page, state: unknown): Promise<string> {
   return page.evaluate(async (input) => {
@@ -208,7 +230,14 @@ test('changing the inference dropdown actually reaches pySHACL', async ({ page }
     data: INFERENCE_DATA,
     shapesFormat: 'turtle',
     dataFormat: 'turtle',
-    options: { inference: 'none', advanced: true, metaShacl: false, allowInfos: false, allowWarnings: false },
+    options: {
+      engine: 'pyshacl',
+      inference: 'none',
+      advanced: true,
+      metaShacl: false,
+      allowInfos: false,
+      allowWarnings: false,
+    },
   });
   await page.goto(`./#${fragment}`);
   // same-document hash navigation doesn't rerun the app; force a real load
@@ -252,7 +281,14 @@ ex:Alice a ex:Person .
 `,
     shapesFormat: 'turtle',
     dataFormat: 'turtle',
-    options: { inference: 'none', advanced: false, metaShacl: true, allowInfos: false, allowWarnings: false },
+    options: {
+      engine: 'pyshacl',
+      inference: 'none',
+      advanced: false,
+      metaShacl: true,
+      allowInfos: false,
+      allowWarnings: false,
+    },
   });
   await page.goto(`./#${fragment}`);
   // same-document hash navigation doesn't rerun the app; force a real load

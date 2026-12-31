@@ -2,12 +2,20 @@
 // only ever happens on an explicit Share click; decoding is bounded (running
 // byte counter, hard cap) and every field is re-validated through the same
 // allowlist as normal UI input before it touches anything else.
-import { sanitizeOptions, sanitizeFormat, type Options, type Format } from './options';
+import {
+  ENGINES,
+  sanitizeOptions,
+  sanitizeFormat,
+  sanitizeShapesFormat,
+  type Options,
+  type Format,
+  type ShapesFormat,
+} from './options';
 
 export type PermalinkState = {
   shapes: string;
   data: string;
-  shapesFormat: Format;
+  shapesFormat: ShapesFormat;
   dataFormat: Format;
   options: Options;
 };
@@ -47,8 +55,9 @@ function plainState(state: PermalinkState): Record<string, unknown> {
 
 // Human-readable file form of a session. `version` is informational: the
 // decoder ignores unknown fields, so files and fragments share one parser.
+// Version 2 added `options.engine`; version 1 files have none (pySHACL only).
 export function serializeSessionFile(state: PermalinkState): string {
-  return JSON.stringify({ version: 1, ...plainState(state) }, null, 2) + '\n';
+  return JSON.stringify({ version: 2, ...plainState(state) }, null, 2) + '\n';
 }
 
 export async function encodeState(state: PermalinkState): Promise<string> {
@@ -121,15 +130,26 @@ export function parseSessionJson(json: string, source: string): DecodeResult {
     return { ok: false, error: `${source} is too large or malformed` };
   }
 
+  const options = sanitizeOptions(src.options);
+  // Links and session files written before the second engine existed carry
+  // no engine and were produced by pySHACL, so they reopen there. (A fresh
+  // visit, by contrast, starts on DEFAULT_OPTIONS.engine.) Anything that is
+  // not a known engine counts as missing.
+  const rawEngine =
+    src.options && typeof src.options === 'object'
+      ? (src.options as Record<string, unknown>).engine
+      : undefined;
+  if (!(ENGINES as readonly unknown[]).includes(rawEngine)) options.engine = 'pyshacl';
+
   // Security #4: null-prototype object built field-by-field from the
   // allowlist — decoded content is never spread/merged into anything, so a
   // `__proto__` key in the fragment JSON cannot pollute Object.prototype.
   const state: PermalinkState = Object.assign(Object.create(null), {
     shapes,
     data,
-    shapesFormat: sanitizeFormat(src.shapesFormat),
+    shapesFormat: sanitizeShapesFormat(src.shapesFormat),
     dataFormat: sanitizeFormat(src.dataFormat),
-    options: sanitizeOptions(src.options),
+    options,
   });
   return { ok: true, state };
 }

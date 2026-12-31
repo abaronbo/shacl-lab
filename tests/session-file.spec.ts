@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { selectEngine } from './helpers';
 
 async function waitReady(page: Page): Promise<void> {
   await page.waitForSelector('#boot-banner[hidden]', { timeout: 60_000, state: 'attached' });
@@ -22,6 +23,8 @@ test('session file round trip: download, clear, open, no auto-run, then Validate
 }) => {
   await page.goto('.');
   await waitReady(page);
+  // The `advanced` setting this test flips exists in pySHACL only.
+  await selectEngine(page, 'pyshacl');
   await page.locator('#examples-select').selectOption({ label: 'sh:sparql constraint' });
   await waitValidated(page);
   const originalBanner = await page.locator('#conforms-banner').textContent();
@@ -41,7 +44,8 @@ test('session file round trip: download, clear, open, no auto-run, then Validate
   for await (const chunk of await download.createReadStream()) chunks.push(chunk as Buffer);
   const fileBody = Buffer.concat(chunks);
   const parsed = JSON.parse(fileBody.toString('utf8'));
-  expect(parsed.version).toBe(1);
+  expect(parsed.version).toBe(2);
+  expect(parsed.options.engine).toBe('pyshacl');
   expect(parsed.shapesFormat).toBe(shapesFormat);
   expect(parsed.dataFormat).toBe(dataFormat);
   expect(parsed.options.advanced).toBe(advanced);
@@ -49,7 +53,10 @@ test('session file round trip: download, clear, open, no auto-run, then Validate
 
   await page.locator('#clear-btn').click();
   expect(await page.locator('#shapes-editor-host .cm-content').textContent()).toBe('');
-  // The setting lives in the settings menu; open it to flip the checkbox.
+  // Clear resets the settings, the engine included; go back to pySHACL, where
+  // the setting lives, and flip it in the settings menu.
+  await expect(page.locator('#engine-select')).toHaveValue('shacler');
+  await selectEngine(page, 'pyshacl');
   await page.locator('#settings-btn').click();
   await page.locator('#opt-advanced').setChecked(!advanced);
   await page.keyboard.press('Escape');
@@ -60,6 +67,7 @@ test('session file round trip: download, clear, open, no auto-run, then Validate
   expect(await page.locator('#shapes-format').inputValue()).toBe(shapesFormat);
   expect(await page.locator('#data-format').inputValue()).toBe(dataFormat);
   expect(await page.locator('#opt-advanced').isChecked()).toBe(advanced);
+  await expect(page.locator('#engine-select')).toHaveValue('pyshacl');
   await expect(page.locator('#notice-banner')).toBeHidden();
   await expect(page.locator('#examples-select')).toHaveValue('');
 

@@ -3,9 +3,11 @@ import { EditorView, basicSetup } from 'codemirror';
 import { Decoration, type DecorationSet } from '@codemirror/view';
 import { StreamLanguage } from '@codemirror/language';
 import { turtle } from '@codemirror/legacy-modes/mode/turtle';
-import type { Format } from './options';
+import { sparql } from '@codemirror/legacy-modes/mode/sparql';
+import type { ShapesFormat } from './options';
 
 const TURTLE_LANGUAGE: Extension = StreamLanguage.define(turtle);
+const SPARQL_LANGUAGE: Extension = StreamLanguage.define(sparql);
 
 // Locate-highlight: a single temporary mark set from outside (clicking a
 // result card), cleared on any edit.
@@ -31,7 +33,7 @@ export type PaneEditor = {
   view: EditorView;
   getValue: () => string;
   setValue: (value: string) => void;
-  setFormat: (format: Format) => void;
+  setFormat: (format: ShapesFormat) => void;
   // Highlights and scrolls to the first occurrence of any of the given
   // strings; returns whether one was found.
   locate: (terms: string[]) => boolean;
@@ -51,14 +53,16 @@ function findWithBoundaries(text: string, term: string): number {
   return -1;
 }
 
-function languageFor(format: Format): Extension[] {
-  return format === 'turtle' ? [TURTLE_LANGUAGE] : [];
+function languageFor(format: ShapesFormat): Extension[] {
+  if (format === 'turtle') return [TURTLE_LANGUAGE];
+  if (format === 'sparql-rl') return [SPARQL_LANGUAGE];
+  return [];
 }
 
 export function createEditor(
   parent: HTMLElement,
   initialValue: string,
-  initialFormat: Format,
+  initialFormat: ShapesFormat,
   onChange: (value: string) => void,
 ): PaneEditor {
   const language = new Compartment();
@@ -85,7 +89,7 @@ export function createEditor(
     setValue: (value: string) => {
       view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: value } });
     },
-    setFormat: (format: Format) => {
+    setFormat: (format: ShapesFormat) => {
       view.dispatch({ effects: language.reconfigure(languageFor(format)) });
     },
     locate: (terms: string[]) => {

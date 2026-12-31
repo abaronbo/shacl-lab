@@ -1,10 +1,13 @@
 // Security #2: enforces "one run in flight, at most one queued per request
 // kind" and the hard 10s wall-clock cap from the UI thread (worker.terminate()
-// on breach).
-import type { InferenceResult, ValidateRequest } from './worker';
+// on breach, for the engine that run used).
+import type { Engine } from './options';
+import type { InferenceResult, ValidateRequest } from './worker-protocol';
 import { RunError, type WorkerClient } from './worker-client';
 
 export type RunJob<R> = {
+  // The engine whose worker runs the job (and is terminated on a timeout).
+  engine: Engine;
   request: Omit<ValidateRequest, 'id'>;
   onResult: (result: R) => void;
   onError: (message: string, inference?: InferenceResult) => void;
@@ -49,7 +52,7 @@ export class ValidateRunner {
     const gen = ++this.generation;
 
     try {
-      await this.client.awaitReady();
+      await this.client.awaitReady(job.engine);
     } catch (err) {
       if (gen !== this.generation) return;
       this.finish();
@@ -63,7 +66,7 @@ export class ValidateRunner {
       if (settled) return;
       // Terminate even when this run was cancelled: the worker is stuck on
       // it and would otherwise burn CPU forever.
-      this.client.terminate('validation exceeded the time limit and was stopped');
+      this.client.terminate(job.engine, 'validation exceeded the time limit and was stopped');
       if (gen !== this.generation) return;
       this.generation++;
       this.inFlight = false;
@@ -73,7 +76,7 @@ export class ValidateRunner {
     }, HARD_CAP_MS);
 
     this.client
-      .send<{ type: 'result'; result: R }>(job.request)
+      .send<{ type: 'result'; result: R }>(job.engine, job.request)
       .then((res) => {
         settled = true;
         if (gen !== this.generation) return;

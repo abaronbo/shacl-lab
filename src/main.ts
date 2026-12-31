@@ -1,13 +1,18 @@
 import { SHAPES_TTL, DATA_CONFORMING_TTL, DATA_VIOLATING_TTL } from './fixtures';
-import type { InferenceResult, ValidationResult } from './worker';
+import type { InferenceResult, ResultItem, ValidationResult } from './worker-protocol';
 import {
   DEFAULT_OPTIONS,
+  ENGINES,
+  ENGINE_LABELS,
   sanitizeFormat,
   sanitizeOptions,
   sanitizeReportFormat,
+  sanitizeShapesFormat,
+  type Engine,
   type Format,
   type Options,
   type ReportFormat,
+  type ShapesFormat,
 } from './options';
 import {
   MAX_SESSION_FILE_BYTES,
@@ -73,7 +78,7 @@ function runSpikeMode(): void {
   window.__spikeResult = { status: 'booting' };
   show();
 
-  const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
+  const worker = new Worker(new URL('./worker-pyshacl.ts', import.meta.url), { type: 'module' });
   const t0 = performance.now();
 
   let nextId = 1;
@@ -123,10 +128,18 @@ function runSpikeMode(): void {
   });
 }
 
+// Boot banner text per engine (what the user is waiting for differs a lot).
+const BOOT_TEXT: Record<Engine, string> = {
+  pyshacl: 'Loading Python runtime (~10 MB, cached after first visit)…',
+  shacler: 'Loading shacler (~1.5 MB)…',
+};
+
+const NEEDS_SHACLER_MESSAGE = 'SPARQL-RL rule sets need the shacler engine';
+
 type InitialState = {
   shapes: string;
   data: string;
-  shapesFormat: Format;
+  shapesFormat: ShapesFormat;
   dataFormat: Format;
   options: Options;
   reportFormat: ReportFormat;
@@ -211,6 +224,19 @@ async function runApp(): Promise<void> {
   const shapesFormatSelect = document.querySelector<HTMLSelectElement>('#shapes-format')!;
   const dataFormatSelect = document.querySelector<HTMLSelectElement>('#data-format')!;
   const reportFormatSelect = document.querySelector<HTMLSelectElement>('#report-format')!;
+  const engineSelect = document.querySelector<HTMLSelectElement>('#engine-select')!;
+  const shapesTitle = document.querySelector<HTMLSpanElement>('#shapes-title')!;
+  const sparqlRlOption = shapesFormatSelect.querySelector<HTMLOptionElement>(
+    'option[value="sparql-rl"]',
+  )!;
+  const pyshaclSettings = document.querySelector<HTMLDivElement>('#settings-pyshacl')!;
+  const shaclerSettings = document.querySelector<HTMLDivElement>('#settings-shacler')!;
+  const detailsCheckbox = document.querySelector<HTMLInputElement>('#opt-details')!;
+  const defaultMessagesCheckbox =
+    document.querySelector<HTMLInputElement>('#opt-default-messages')!;
+  const subclassOfCheckbox = document.querySelector<HTMLInputElement>('#opt-subclass-of')!;
+  const ruleSetsInput = document.querySelector<HTMLInputElement>('#opt-rule-sets')!;
+  const diagnosticsEl = document.querySelector<HTMLDivElement>('#diagnostics')!;
   const settingsBtn = document.querySelector<HTMLButtonElement>('#settings-btn')!;
   const settingsMenu = document.querySelector<HTMLDivElement>('#settings-menu')!;
   const inferenceSelect = document.querySelector<HTMLSelectElement>('#opt-inference')!;
@@ -249,16 +275,33 @@ async function runApp(): Promise<void> {
     // Whether a validation result has ever been rendered; the stale tag is
     // meaningless (and misleading) before the first one.
     hasResult: false,
+    // Mode of the last rendered result, so leaving a SPARQL-RL run can bring
+    // the validation tab back.
+    lastMode: 'validate' as 'validate' | 'rules',
   };
+
+  for (const engine of ENGINES) {
+    engineSelect.appendChild(el('option', { value: engine }, [ENGINE_LABELS[engine]]));
+  }
 
   shapesFormatSelect.value = state.shapesFormat;
   dataFormatSelect.value = state.dataFormat;
   reportFormatSelect.value = state.reportFormat;
-  inferenceSelect.value = state.options.inference;
-  advancedCheckbox.checked = state.options.advanced;
-  metaShaclCheckbox.checked = state.options.metaShacl;
-  allowInfosCheckbox.checked = state.options.allowInfos;
-  allowWarningsCheckbox.checked = state.options.allowWarnings;
+
+  // Single place that pushes an Options value into the settings controls.
+  function writeOptionControls(options: Options): void {
+    engineSelect.value = options.engine;
+    inferenceSelect.value = options.inference;
+    advancedCheckbox.checked = options.advanced;
+    metaShaclCheckbox.checked = options.metaShacl;
+    allowInfosCheckbox.checked = options.allowInfos;
+    allowWarningsCheckbox.checked = options.allowWarnings;
+    detailsCheckbox.checked = options.details;
+    defaultMessagesCheckbox.checked = options.defaultMessages;
+    subclassOfCheckbox.checked = options.subclassOfInShapesGraph;
+    ruleSetsInput.value = options.ruleSets;
+  }
+  writeOptionControls(state.options);
 
   const exampleGroups = new Map<string, HTMLOptGroupElement>();
   for (const [i, example] of EXAMPLES.entries()) {
@@ -304,12 +347,45 @@ async function runApp(): Promise<void> {
 
   function currentOptions(): Options {
     return sanitizeOptions({
+      engine: engineSelect.value,
       inference: inferenceSelect.value,
       advanced: advancedCheckbox.checked,
       metaShacl: metaShaclCheckbox.checked,
       allowInfos: allowInfosCheckbox.checked,
       allowWarnings: allowWarningsCheckbox.checked,
+      details: detailsCheckbox.checked,
+      defaultMessages: defaultMessagesCheckbox.checked,
+      subclassOfInShapesGraph: subclassOfCheckbox.checked,
+      ruleSets: ruleSetsInput.value,
     });
+  }
+
+  // Engine-dependent chrome: which settings section shows, whether SPARQL-RL
+  // may be picked, the Rules/Shapes pane title and the boot banner.
+  function refreshEngineUi(): void {
+    const engine = sanitizeOptions({ engine: engineSelect.value }).engine;
+    pyshaclSettings.hidden = engine !== 'pyshacl';
+    shaclerSettings.hidden = engine !== 'shacler';
+    sparqlRlOption.disabled = engine !== 'shacler';
+    sparqlRlOption.hidden = engine !== 'shacler';
+    setText(shapesTitle, state.shapesFormat === 'sparql-rl' ? 'Rules' : 'Shapes');
+    renderBootBanner();
+  }
+
+  // Per-engine boot progress; the banner reports the selected engine only.
+  const bootState: Partial<Record<Engine, { ready: boolean; error?: string }>> = {};
+  function renderBootBanner(): void {
+    const engine = sanitizeOptions({ engine: engineSelect.value }).engine;
+    const boot = bootState[engine];
+    if (boot?.error !== undefined) {
+      bootBanner.hidden = false;
+      setText(bootBanner, `Failed to start the validation runtime: ${boot.error}`);
+    } else if (boot && !boot.ready) {
+      bootBanner.hidden = false;
+      setText(bootBanner, BOOT_TEXT[engine]);
+    } else {
+      bootBanner.hidden = true;
+    }
   }
 
   function showPaneError(target: HTMLDivElement, message: string | null): void {
@@ -338,11 +414,109 @@ async function runApp(): Promise<void> {
     }
   }
 
+  function locateItem(r: ResultItem): void {
+    if (r.focusNode) dataEditor.locate(spellingsFor(r.focusNode, dataEditor.getValue()));
+    if (r.sourceShape) shapesEditor.locate(spellingsFor(r.sourceShape, shapesEditor.getValue()));
+  }
+
+  // One result as a card; nested `details` render inside it, collapsed.
+  function renderResultCard(r: ResultItem): HTMLElement {
+    const card = el('div', {
+      class: 'result-card',
+      title: 'Click to locate the focus node and source shape in the editors',
+    });
+    card.addEventListener('click', (event) => {
+      // Leave clicks on the spec link and the details toggle alone.
+      if (event.target instanceof Element && event.target.closest('a, summary')) return;
+      // A nested card locates itself, not the card around it.
+      event.stopPropagation();
+      locateItem(r);
+    });
+    card.appendChild(el('div', { class: 'severity' }, [r.severity ?? 'unknown']));
+    const dl = el('dl');
+    const field = (label: string, value: string | null, hint?: string) => {
+      dl.appendChild(el('dt', {}, [label]));
+      dl.appendChild(el('dd', hint ? { title: hint } : {}, [value ?? '—']));
+    };
+    field('Focus node', r.focusNode);
+    field('Result path', r.resultPath);
+    field(
+      'Message',
+      r.message,
+      r.generatedMessage ? 'Generated by the engine: the shape declares no message' : undefined,
+    );
+    field('Source shape', r.sourceShape);
+    dl.appendChild(el('dt', {}, ['Constraint component']));
+    // Static allowlist lookup — report content itself never becomes a href.
+    const specUrl = r.sourceConstraintComponent ? specLinkFor(r.sourceConstraintComponent) : null;
+    const constraintValue =
+      specUrl && r.sourceConstraintComponent
+        ? el(
+            'a',
+            { href: specUrl, target: '_blank', rel: 'noreferrer noopener', class: 'spec-link' },
+            [r.sourceConstraintComponent],
+          )
+        : text(r.sourceConstraintComponent ?? '—');
+    dl.appendChild(el('dd', {}, [constraintValue]));
+    if (r.sourceConstraint != null) field('Source constraint', r.sourceConstraint);
+    field('Value', r.value);
+    card.appendChild(dl);
+
+    const details = r.details ?? [];
+    if (details.length > 0) {
+      const body = el('div', { class: 'result-details-body' });
+      for (const d of details) body.appendChild(renderResultCard(d));
+      card.appendChild(
+        el('details', { class: 'result-details' }, [
+          el('summary', {}, [`${details.length} detail result${details.length === 1 ? '' : 's'}`]),
+          body,
+        ]),
+      );
+    }
+    return card;
+  }
+
+  function renderDiagnostics(diagnostics: string[] | undefined): void {
+    clear(diagnosticsEl);
+    if (!diagnostics || diagnostics.length === 0) {
+      diagnosticsEl.hidden = true;
+      return;
+    }
+    diagnosticsEl.appendChild(
+      el('div', { class: 'diagnostics-title' }, ['Some shapes cannot be used:']),
+    );
+    diagnosticsEl.appendChild(el('ul', {}, diagnostics.map((d) => el('li', {}, [d]))));
+    diagnosticsEl.hidden = false;
+  }
+
   function renderResult(result: ValidationResult): void {
     state.stale = false;
     state.hasResult = true;
     runStatus.hidden = true;
     setText(runStatus, '');
+
+    const mode = result.mode ?? 'validate';
+    if (mode === 'rules') {
+      // SPARQL-RL: no report, only what the rules inferred.
+      const inferred =
+        'error' in result.inference ? 0 : result.inference.inferredCount;
+      conformsBanner.className = 'conforms-banner neutral';
+      setText(
+        conformsBanner,
+        `Rules evaluated: ${inferred} triple${inferred === 1 ? '' : 's'} inferred`,
+      );
+      renderStaleIndicator();
+      clear(tabCards);
+      setText(reportTextEl, '');
+      setText(reportGraphEl, '');
+      renderDiagnostics(undefined);
+      renderInferencePart(result.inference);
+      activateTab('inferred');
+      state.lastMode = 'rules';
+      return;
+    }
+    if (state.lastMode === 'rules') activateTab('validation');
+    state.lastMode = 'validate';
 
     conformsBanner.className = `conforms-banner ${result.conforms ? 'ok' : 'violation'}`;
     setText(
@@ -353,51 +527,12 @@ async function runApp(): Promise<void> {
     );
     renderStaleIndicator();
 
+    renderDiagnostics(result.diagnostics);
     clear(tabCards);
     if (result.results.length === 0) {
       tabCards.appendChild(el('p', {}, ['No validation results.']));
     }
-    for (const r of result.results) {
-      const card = el('div', {
-        class: 'result-card',
-        title: 'Click to locate the focus node and source shape in the editors',
-      });
-      card.addEventListener('click', (event) => {
-        // Leave clicks on the spec link alone.
-        if (event.target instanceof Element && event.target.closest('a')) return;
-        if (r.focusNode) dataEditor.locate(spellingsFor(r.focusNode, dataEditor.getValue()));
-        if (r.sourceShape) {
-          shapesEditor.locate(spellingsFor(r.sourceShape, shapesEditor.getValue()));
-        }
-      });
-      card.appendChild(el('div', { class: 'severity' }, [r.severity ?? 'unknown']));
-      const dl = el('dl');
-      const field = (label: string, value: string | null) => {
-        dl.appendChild(el('dt', {}, [label]));
-        dl.appendChild(el('dd', {}, [value ?? '—']));
-      };
-      field('Focus node', r.focusNode);
-      field('Result path', r.resultPath);
-      field('Message', r.message);
-      field('Source shape', r.sourceShape);
-      dl.appendChild(el('dt', {}, ['Source constraint']));
-      // Static allowlist lookup — report content itself never becomes a href.
-      const specUrl = r.sourceConstraintComponent
-        ? specLinkFor(r.sourceConstraintComponent)
-        : null;
-      const constraintValue =
-        specUrl && r.sourceConstraintComponent
-          ? el(
-              'a',
-              { href: specUrl, target: '_blank', rel: 'noreferrer noopener', class: 'spec-link' },
-              [r.sourceConstraintComponent],
-            )
-          : text(r.sourceConstraintComponent ?? '—');
-      dl.appendChild(el('dd', {}, [constraintValue]));
-      field('Value', r.value);
-      card.appendChild(dl);
-      tabCards.appendChild(card);
-    }
+    for (const r of result.results) tabCards.appendChild(renderResultCard(r));
 
     setText(reportTextEl, result.text);
     setText(reportGraphEl, result.reportGraph);
@@ -447,15 +582,13 @@ async function runApp(): Promise<void> {
   }
 
   const client = new WorkerClient(
-    (ready) => {
-      bootBanner.hidden = ready;
-      if (!ready) {
-        setText(bootBanner, 'Loading Python runtime (~10 MB, cached after first visit)…');
-      }
+    (engine, ready) => {
+      bootState[engine] = { ready };
+      renderBootBanner();
     },
-    (message) => {
-      bootBanner.hidden = false;
-      setText(bootBanner, `Failed to start the validation runtime: ${message}`);
+    (engine, message) => {
+      bootState[engine] = { ready: false, error: message };
+      renderBootBanner();
     },
   );
   const validateRunner = new ValidateRunner(client);
@@ -476,6 +609,7 @@ async function runApp(): Promise<void> {
   // both panes are parseable.
   async function checkInputs(): Promise<{ shapesText: string; dataText: string } | null> {
     const epoch = inputEpoch;
+    const engine = currentOptions().engine;
     const shapesText = shapesEditor.getValue();
     const dataText = dataEditor.getValue();
 
@@ -494,12 +628,12 @@ async function runApp(): Promise<void> {
     let dataParse: { ok: boolean; error: string | null };
     try {
       [shapesParse, dataParse] = await Promise.all([
-        client.send<{ ok: boolean; error: string | null }>({
+        client.send<{ ok: boolean; error: string | null }>(engine, {
           type: 'parse',
           text: shapesText,
           format: state.shapesFormat,
         }),
-        client.send<{ ok: boolean; error: string | null }>({
+        client.send<{ ok: boolean; error: string | null }>(engine, {
           type: 'parse',
           text: dataText,
           format: state.dataFormat,
@@ -524,6 +658,18 @@ async function runApp(): Promise<void> {
   }
 
   async function runPipeline(forceValidate: boolean): Promise<void> {
+    // SPARQL-RL rule sets (e.g. from a shared link) only exist in shacler.
+    if (state.shapesFormat === 'sparql-rl' && currentOptions().engine !== 'shacler') {
+      markStale();
+      runStatus.hidden = false;
+      setText(runStatus, NEEDS_SHACLER_MESSAGE);
+      return;
+    }
+    // The gate message is not a run error: drop it once it no longer applies.
+    if (runStatus.textContent === NEEDS_SHACLER_MESSAGE) {
+      runStatus.hidden = true;
+      setText(runStatus, '');
+    }
     const inputs = await checkInputs();
     if (!inputs) return;
 
@@ -532,6 +678,7 @@ async function runApp(): Promise<void> {
     state.options = currentOptions();
     window.__lastRunOptions = state.options;
     validateRunner.run<ValidationResult>({
+      engine: state.options.engine,
       request: {
         type: 'validate',
         data: inputs.dataText,
@@ -561,8 +708,9 @@ async function runApp(): Promise<void> {
   );
 
   shapesFormatSelect.addEventListener('change', () => {
-    state.shapesFormat = sanitizeFormat(shapesFormatSelect.value);
+    state.shapesFormat = sanitizeShapesFormat(shapesFormatSelect.value);
     shapesEditor.setFormat(state.shapesFormat);
+    refreshEngineUi();
     void runPipeline(false);
   });
   dataFormatSelect.addEventListener('change', () => {
@@ -580,9 +728,26 @@ async function runApp(): Promise<void> {
     metaShaclCheckbox,
     allowInfosCheckbox,
     allowWarningsCheckbox,
+    detailsCheckbox,
+    defaultMessagesCheckbox,
+    subclassOfCheckbox,
+    ruleSetsInput,
   ]) {
     control.addEventListener('change', () => void runPipeline(false));
   }
+  engineSelect.addEventListener('change', () => {
+    refreshEngineUi();
+    // Whatever the previous engine was still computing is no longer wanted,
+    // and parse checks in flight were made by that engine.
+    validateRunner.cancel();
+    inputEpoch++;
+    // An empty canvas stays quiet: only warm up the newly chosen engine.
+    if (shapesEditor.getValue() === '' && dataEditor.getValue() === '') {
+      client.awaitReady(currentOptions().engine).catch(() => {});
+      return;
+    }
+    void runPipeline(false);
+  });
 
   validateBtn.addEventListener('click', () => {
     state.autoValidateEnabled = true;
@@ -608,11 +773,8 @@ async function runApp(): Promise<void> {
 
     shapesFormatSelect.value = state.shapesFormat;
     dataFormatSelect.value = state.dataFormat;
-    inferenceSelect.value = state.options.inference;
-    advancedCheckbox.checked = state.options.advanced;
-    metaShaclCheckbox.checked = state.options.metaShacl;
-    allowInfosCheckbox.checked = state.options.allowInfos;
-    allowWarningsCheckbox.checked = state.options.allowWarnings;
+    writeOptionControls(state.options);
+    refreshEngineUi();
 
     shapesEditor.setFormat(state.shapesFormat);
     dataEditor.setFormat(state.dataFormat);
@@ -708,13 +870,24 @@ async function runApp(): Promise<void> {
     setText(exampleDesc, example.description);
     exampleDesc.hidden = false;
     state.autoValidateEnabled = true;
+    // The example keeps the user's engine when it supports it; otherwise the
+    // first engine it lists wins.
+    const current = currentOptions().engine;
+    const engine = example.engines.includes(current) ? current : example.engines[0];
     applySession({
       shapes: example.shapes,
       data: example.data,
       shapesFormat: example.shapesFormat,
       dataFormat: example.dataFormat,
-      options: example.options,
+      options: sanitizeOptions({ ...example.options, engine }),
     });
+    if (engine !== current) {
+      showNotice(`Switched to ${ENGINE_LABELS[engine]}: this example needs it.`);
+    }
+    // Runs and parse checks still in flight belong to the replaced text (and
+    // possibly the other engine): their results must not repaint the panes.
+    validateRunner.cancel();
+    inputEpoch++;
 
     void runPipeline(true);
   });
@@ -748,6 +921,9 @@ async function runApp(): Promise<void> {
     setText(reportGraphEl, '');
     setText(inferredStatusEl, '');
     setText(inferredGraphEl, '');
+    renderDiagnostics(undefined);
+    if (state.lastMode === 'rules') activateTab('validation');
+    state.lastMode = 'validate';
     showPaneError(shapesErrorEl, null);
     showPaneError(dataErrorEl, null);
   }
@@ -759,11 +935,8 @@ async function runApp(): Promise<void> {
     exampleDesc.hidden = true;
     setText(exampleDesc, '');
     state.options = Object.assign(Object.create(null), DEFAULT_OPTIONS);
-    inferenceSelect.value = state.options.inference;
-    advancedCheckbox.checked = state.options.advanced;
-    metaShaclCheckbox.checked = state.options.metaShacl;
-    allowInfosCheckbox.checked = state.options.allowInfos;
-    allowWarningsCheckbox.checked = state.options.allowWarnings;
+    writeOptionControls(state.options);
+    refreshEngineUi();
     state.autoValidateEnabled = true;
     state.stale = false;
     state.hasResult = false;
@@ -777,6 +950,11 @@ async function runApp(): Promise<void> {
   });
 
   resetReportPane();
+  refreshEngineUi();
+  // Start the selected engine now, so its runtime is ready (and the boot banner
+  // is up) before the first edit even on an empty canvas. The other engine is
+  // only started when it is selected. A boot failure is shown by the banner.
+  client.awaitReady(currentOptions().engine).catch(() => {});
 
   // An empty canvas stays quiet until the user types, picks an example, or
   // clicks Validate; anything pre-filled (a shared link) still gets its

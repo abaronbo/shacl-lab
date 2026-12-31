@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { selectEngine } from './helpers';
 
 async function waitReady(page: Page): Promise<void> {
   await page.waitForSelector('#boot-banner[hidden]', { timeout: 60_000, state: 'attached' });
@@ -15,6 +16,7 @@ async function waitValidated(page: Page): Promise<void> {
 test('validation materializes rule-derived triples in the Inferred tab', async ({ page }) => {
   await page.goto('.');
   await waitReady(page);
+  await selectEngine(page, 'pyshacl');
   await page.locator('#examples-select').selectOption({ label: 'sh:SPARQLRule' });
   await waitValidated(page);
 
@@ -30,6 +32,7 @@ test('validation materializes rule-derived triples in the Inferred tab', async (
 test('shapes without rules report zero inferred triples', async ({ page }) => {
   await page.goto('.');
   await waitReady(page);
+  await selectEngine(page, 'pyshacl');
   await page.locator('#examples-select').selectOption({ label: 'W3C core example' });
   await waitValidated(page);
 
@@ -62,6 +65,7 @@ test('view dropdown switches between cards, text and raw graph', async ({ page }
 test('a broken SHACL rule with advanced on surfaces in both panes', async ({ page }) => {
   await page.goto('.');
   await waitReady(page);
+  await selectEngine(page, 'pyshacl');
 
   const shapes = page.locator('#shapes-editor-host .cm-content');
   await shapes.click();

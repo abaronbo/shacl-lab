@@ -157,6 +157,39 @@ select {
   color: var(--muted);
 }
 
+.settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  padding-top: 0.6rem;
+  border-top: 1px solid var(--border);
+}
+
+.settings-section[hidden] {
+  display: none;
+}
+
+.settings-heading {
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.setting-text {
+  flex: 1;
+  min-width: 0;
+  padding: 0.25rem 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--panel-bg);
+  color: var(--text);
+  font: inherit;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+}
+
 .panes {
   flex: 1;
   display: grid;
@@ -252,6 +285,11 @@ select {
   border-color: var(--err-border);
 }
 
+.conforms-banner.neutral {
+  background: var(--bg);
+  border-color: var(--border);
+}
+
 .conforms-banner .stale {
   font-weight: 400;
   color: var(--muted);
@@ -315,6 +353,30 @@ select {
   overflow-wrap: anywhere;
 }
 
+.diagnostics {
+  margin-bottom: 0.6rem;
+  padding: 0.4rem 0.6rem;
+  background: var(--banner-bg);
+  border: 1px solid var(--banner-border);
+  border-radius: 6px;
+  font-size: 0.8rem;
+}
+
+.diagnostics[hidden] {
+  display: none;
+}
+
+.diagnostics .diagnostics-title {
+  font-weight: 600;
+}
+
+.diagnostics ul {
+  margin: 0.25rem 0 0;
+  padding-left: 1.2rem;
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
 .inferred-status {
   font-size: 0.85rem;
   color: var(--muted);
@@ -362,6 +424,30 @@ select {
   margin: 0;
   font-family: var(--font-mono);
   word-break: break-all;
+}
+
+.result-card dd[title] {
+  cursor: help;
+}
+
+.result-details {
+  margin-top: 0.5rem;
+  font-size: 0.85rem;
+}
+
+.result-details > summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+
+.result-details .result-details-body {
+  margin: 0.5rem 0 0 1rem;
+  padding-left: 0.6rem;
+  border-left: 2px solid var(--border);
+}
+
+.result-details .result-card {
+  margin-bottom: 0.5rem;
 }
 
 pre.report-text,

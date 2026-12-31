@@ -3,54 +3,8 @@
 // set, locks down its own network globals, then serves validate/parse
 // requests.
 import { sanitizeOptions, sanitizeFormat, sanitizeReportFormat } from './options';
-
-export type ValidateRequest = {
-  type: 'validate';
-  id: number;
-  data: string;
-  dataFormat: string;
-  shapes: string;
-  shapesFormat: string;
-  reportFormat: string;
-  options: {
-    inference: 'none' | 'rdfs' | 'owlrl' | 'both';
-    advanced: boolean;
-    metaShacl: boolean;
-    allowInfos: boolean;
-    allowWarnings: boolean;
-  };
-};
-
-export type ParseRequest = {
-  type: 'parse';
-  id: number;
-  text: string;
-  format: string;
-};
-
-export type WorkerRequest = ValidateRequest | ParseRequest;
-
-export type InferenceResult =
-  | { inferredCount: number; totalCount: number; inferredGraph: string }
-  | { error: string };
-
-export type ValidationResult = {
-  conforms: boolean;
-  results: Array<{
-    severity: string | null;
-    focusNode: string | null;
-    resultPath: string | null;
-    message: string | null;
-    sourceShape: string | null;
-    sourceConstraintComponent: string | null;
-    value: string | null;
-  }>;
-  text: string;
-  reportGraph: string;
-  // SHACL-AF rule materialization runs alongside every validation; a broken
-  // rule must not take the validation report down with it, hence the error arm.
-  inference: InferenceResult;
-};
+import { lockdownNetwork } from './worker-lockdown';
+import { BASE_IRI, type WorkerRequest } from './worker-protocol';
 
 const WHEELS = [
   'pyshacl-0.40.1-py3-none-any.whl',
@@ -65,13 +19,14 @@ const WHEELS = [
 
 const PY_GLUE = `
 import json
+BASE_IRI = ${JSON.stringify(BASE_IRI)}
 from rdflib import Graph
 from rdflib.namespace import RDF, SH
 from pyshacl import validate, shacl_rules
 
 def check_parse(text, fmt):
     try:
-        Graph().parse(data=text, format=fmt)
+        Graph().parse(data=text, format=fmt, publicID=BASE_IRI)
         return json.dumps({"ok": True, "error": None})
     except Exception as e:
         return json.dumps({"ok": False, "error": str(e)})
@@ -79,8 +34,8 @@ def check_parse(text, fmt):
 def run_validation(data_text, data_format, shapes_text, shapes_format, report_format, options):
     options = options.to_py() if hasattr(options, "to_py") else options
     try:
-        data_g = Graph().parse(data=data_text, format=data_format)
-        shapes_g = Graph().parse(data=shapes_text, format=shapes_format)
+        data_g = Graph().parse(data=data_text, format=data_format, publicID=BASE_IRI)
+        shapes_g = Graph().parse(data=shapes_text, format=shapes_format, publicID=BASE_IRI)
     except Exception as e:
         return json.dumps({"error": str(e)})
     inference = options.get("inference", "none")
@@ -158,17 +113,6 @@ def _compute_inference(data_g, shapes_g, inference, output_format):
         "inferredGraph": inferred.serialize(format=output_format),
     }
 `;
-
-function lockdownNetwork() {
-  const deny = () => {
-    throw new Error('Network access is disabled in the validation worker');
-  };
-  const g = self as unknown as Record<string, unknown>;
-  g.fetch = deny;
-  g.XMLHttpRequest = deny;
-  g.WebSocket = deny;
-  g.EventSource = deny;
-}
 
 async function boot() {
   const base = new URL(import.meta.env.BASE_URL, self.location.origin).href;

@@ -1,7 +1,10 @@
-// Thin wrapper around the validation Worker: spawns lazily, resolves requests
-// by id, and lets the caller force a terminate + respawn-on-next-use (used
-// by the hard wall-clock cap in main.ts — Security #2).
-import type { InferenceResult, ParseRequest, ValidateRequest } from './worker';
+// Thin wrapper around the validation Workers: one per engine, each spawned
+// lazily the first time that engine is used (a shacler user never causes a
+// Pyodide download), resolving requests by id, and able to force a terminate
+// + respawn-on-next-use of one engine's worker (used by the hard wall-clock
+// cap — Security #2).
+import type { Engine } from './options';
+import type { InferenceResult, ParseRequest, ValidateRequest } from './worker-protocol';
 
 // A failed run may still carry a usable inference outcome (e.g. a broken
 // SHACL rule aborts validate() but the rule error itself belongs in the
@@ -17,72 +20,98 @@ export class RunError extends Error {
 
 type Pending = { resolve: (value: any) => void; reject: (reason: unknown) => void };
 
-export class WorkerClient {
-  private worker: Worker | null = null;
-  private ready: Promise<void> | null = null;
-  private nextId = 1;
-  private pending = new Map<number, Pending>();
-  private readonly onReadyChange: (ready: boolean) => void;
-  private readonly onBootError: (message: string) => void;
+type Slot = {
+  worker: Worker;
+  ready: Promise<void>;
+  pending: Map<number, Pending>;
+};
 
-  constructor(onReadyChange: (ready: boolean) => void, onBootError: (message: string) => void) {
+function createWorker(engine: Engine): Worker {
+  // Each URL stays a literal `new URL(..., import.meta.url)` inside
+  // `new Worker(...)` so the bundler recognises and emits the worker.
+  return engine === 'shacler'
+    ? new Worker(new URL('./worker-shacler.ts', import.meta.url), { type: 'module' })
+    : new Worker(new URL('./worker-pyshacl.ts', import.meta.url), { type: 'module' });
+}
+
+export class WorkerClient {
+  private slots: Partial<Record<Engine, Slot>> = {};
+  private nextId = 1;
+  private readonly onReadyChange: (engine: Engine, ready: boolean) => void;
+  private readonly onBootError: (engine: Engine, message: string) => void;
+
+  constructor(
+    onReadyChange: (engine: Engine, ready: boolean) => void,
+    onBootError: (engine: Engine, message: string) => void,
+  ) {
     this.onReadyChange = onReadyChange;
     this.onBootError = onBootError;
   }
 
-  private spawn(): void {
-    const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
-    this.worker = worker;
-    this.onReadyChange(false);
-    this.ready = new Promise((resolve, reject) => {
+  private spawn(engine: Engine): Slot {
+    const worker = createWorker(engine);
+    const pending = new Map<number, Pending>();
+    this.onReadyChange(engine, false);
+    const ready = new Promise<void>((resolve, reject) => {
       const onFirstMessage = (ev: MessageEvent) => {
         if (ev.data?.type === 'ready') {
           worker.removeEventListener('message', onFirstMessage);
-          this.onReadyChange(true);
+          this.onReadyChange(engine, true);
           resolve();
         } else if (ev.data?.type === 'boot-error') {
           worker.removeEventListener('message', onFirstMessage);
-          this.onBootError(String(ev.data.error));
+          this.onBootError(engine, String(ev.data.error));
           reject(new Error(String(ev.data.error)));
         }
       };
       worker.addEventListener('message', onFirstMessage);
     });
-    worker.addEventListener('message', (ev) => this.handleMessage(ev));
+    worker.addEventListener('message', (ev) => this.handleMessage(pending, ev));
+    const slot: Slot = { worker, ready, pending };
+    this.slots[engine] = slot;
+    return slot;
   }
 
-  private handleMessage(ev: MessageEvent): void {
+  private handleMessage(pending: Map<number, Pending>, ev: MessageEvent): void {
     const data = ev.data;
     if (data?.type === 'ready' || data?.type === 'boot-error') return;
-    const entry = this.pending.get(data.id);
+    const entry = pending.get(data.id);
     if (!entry) return;
-    this.pending.delete(data.id);
+    pending.delete(data.id);
     if (data.type === 'error') entry.reject(new RunError(data.error, data.inference));
     else entry.resolve(data);
   }
 
-  awaitReady(): Promise<void> {
-    if (!this.worker) this.spawn();
-    return this.ready!;
+  private slot(engine: Engine): Slot {
+    return this.slots[engine] ?? this.spawn(engine);
   }
 
-  async send<T>(msg: Omit<ValidateRequest, 'id'> | Omit<ParseRequest, 'id'>): Promise<T> {
-    await this.awaitReady();
+  awaitReady(engine: Engine): Promise<void> {
+    return this.slot(engine).ready;
+  }
+
+  async send<T>(
+    engine: Engine,
+    msg: Omit<ValidateRequest, 'id'> | Omit<ParseRequest, 'id'>,
+  ): Promise<T> {
+    const slot = this.slot(engine);
+    await slot.ready;
     const id = this.nextId++;
-    const worker = this.worker!;
     return new Promise<T>((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      worker.postMessage({ ...msg, id });
+      slot.pending.set(id, { resolve, reject });
+      slot.worker.postMessage({ ...msg, id });
     });
   }
 
-  terminate(reason: string): void {
-    if (!this.worker) return;
-    this.worker.terminate();
-    this.worker = null;
-    this.ready = null;
-    for (const entry of this.pending.values()) entry.reject(new Error(reason));
-    this.pending.clear();
-    this.onReadyChange(false);
+  // Stops the worker the run used and rejects its outstanding requests; the
+  // next use of that engine spawns a fresh one. The other engine is untouched.
+  terminate(engine: Engine, reason: string): void {
+    const slot = this.slots[engine];
+    if (!slot) return;
+    slot.worker.terminate();
+    delete this.slots[engine];
+    for (const entry of slot.pending.values()) entry.reject(new Error(reason));
+    slot.pending.clear();
+    this.onReadyChange(engine, false);
   }
 }

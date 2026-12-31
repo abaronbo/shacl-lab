@@ -22,6 +22,10 @@
         <button id="notice-dismiss" type="button">Dismiss</button>
       </div>
       <div class="toolbar">
+        <label
+          >Engine
+          <select id="engine-select"></select>
+        </label>
         <div class="settings">
           <button
             id="settings-btn"
@@ -34,32 +38,72 @@
           </button>
           <div id="settings-menu" class="settings-menu" hidden>
             <div class="setting">
-              <label
-                >Inference
-                <select id="opt-inference">
-                  <option value="none">none</option>
-                  <option value="rdfs">rdfs</option>
-                  <option value="owlrl">owlrl</option>
-                  <option value="both">both</option>
-                </select>
-              </label>
-              <p class="setting-desc">Apply RDFS/OWL reasoning to the data before validating.</p>
-            </div>
-            <div class="setting">
-              <label><input type="checkbox" id="opt-advanced" checked /> advanced</label>
-              <p class="setting-desc">SHACL Advanced Features: SPARQL-based targets and rules.</p>
-            </div>
-            <div class="setting">
-              <label><input type="checkbox" id="opt-meta-shacl" /> meta_shacl</label>
-              <p class="setting-desc">Validate the shapes graph itself against SHACL-SHACL first.</p>
-            </div>
-            <div class="setting">
               <label><input type="checkbox" id="opt-allow-infos" /> allow_infos</label>
               <p class="setting-desc">Info-severity results don't break conformance.</p>
             </div>
             <div class="setting">
               <label><input type="checkbox" id="opt-allow-warnings" /> allow_warnings</label>
               <p class="setting-desc">Warning and Info results don't break conformance.</p>
+            </div>
+            <div id="settings-pyshacl" class="settings-section" hidden>
+              <div class="settings-heading">pySHACL</div>
+              <div class="setting">
+                <label
+                  >Inference
+                  <select id="opt-inference">
+                    <option value="none">none</option>
+                    <option value="rdfs">rdfs</option>
+                    <option value="owlrl">owlrl</option>
+                    <option value="both">both</option>
+                  </select>
+                </label>
+                <p class="setting-desc">Apply RDFS/OWL reasoning to the data before validating.</p>
+              </div>
+              <div class="setting">
+                <label><input type="checkbox" id="opt-advanced" checked /> advanced</label>
+                <p class="setting-desc">SHACL Advanced Features: SPARQL-based targets and rules.</p>
+              </div>
+              <div class="setting">
+                <label><input type="checkbox" id="opt-meta-shacl" /> meta_shacl</label>
+                <p class="setting-desc">Validate the shapes graph itself against SHACL-SHACL first.</p>
+              </div>
+            </div>
+            <div id="settings-shacler" class="settings-section" hidden>
+              <div class="settings-heading">shacler</div>
+              <div class="setting">
+                <label><input type="checkbox" id="opt-details" checked /> details</label>
+                <p class="setting-desc">Explain results with nested results (sh:detail).</p>
+              </div>
+              <div class="setting">
+                <label
+                  ><input type="checkbox" id="opt-default-messages" checked /> default
+                  messages</label
+                >
+                <p class="setting-desc">Generate a message when the shape declares none.</p>
+              </div>
+              <div class="setting">
+                <label
+                  ><input type="checkbox" id="opt-subclass-of" /> subclassOf in shapes graph</label
+                >
+                <p class="setting-desc">Also read rdfs:subClassOf triples from the shapes graph.</p>
+              </div>
+              <div class="setting">
+                <label
+                  >Rule sets
+                  <input
+                    type="text"
+                    id="opt-rule-sets"
+                    class="setting-text"
+                    placeholder="all rules"
+                    autocomplete="off"
+                    spellcheck="false"
+                  />
+                </label>
+                <p class="setting-desc">
+                  IRIs of the sh:RuleSet nodes to execute for the Inferred triples tab, separated by spaces.
+                  Empty runs all rules. Validation with sh:RulesEntailment always runs all of them.
+                </p>
+              </div>
             </div>
           </div>
         </div>
@@ -75,19 +119,25 @@
         <span class="spacer"></span>
         <button id="validate-btn" class="primary" type="button">Validate</button>
         <button id="share-btn" type="button">Share</button>
+        <button id="download-btn" type="button" title="Download the whole session as a JSON file">
+          Download
+        </button>
+        <button id="open-btn" type="button" title="Open a downloaded session file">Open</button>
+        <input id="open-file" type="file" accept=".json,application/json" hidden />
         <span id="share-status"></span>
       </div>
       <div id="example-desc" class="example-desc" hidden></div>
       <div class="panes">
         <section class="pane" id="shapes-pane">
           <div class="pane-header">
-            <span>Shapes</span>
+            <span id="shapes-title">Shapes</span>
             <select id="shapes-format">
               <option value="turtle">turtle</option>
               <option value="json-ld">json-ld</option>
               <option value="nt">nt</option>
               <option value="xml">xml</option>
               <option value="trig">trig</option>
+              <option value="sparql-rl">SPARQL-RL</option>
             </select>
           </div>
           <div class="pane-body"><div id="shapes-editor-host" class="editor-host"></div></div>
@@ -117,6 +167,7 @@
             <button class="tab-button" type="button" data-tab="inferred">Inferred triples</button>
           </div>
           <div id="tab-validation" class="tab-panel">
+            <div id="diagnostics" class="diagnostics" hidden></div>
             <div class="report-controls">
               <label
                 >View

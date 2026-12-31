@@ -1,0 +1,19 @@
+{
+  "version": "0.1.0",
+  "commit": "edbefdb01e363c092f272d1f7c23445783825456",
+  "source": "https://github.com/abaronbo/shacler",
+  "files": [
+    {
+      "filename": "shacler_js.js",
+      "sha256": "a1c07567ed960c102e4d82381b7730dd32b3c5c4aebe201a616b33ef61b31f8a"
+    },
+    {
+      "filename": "shacler_js.d.ts",
+      "sha256": "e6d915394fbb039d77d14b7c162b7ac39cac2eec722f833887b24d3343719b46"
+    },
+    {
+      "filename": "shacler_js_bg.wasm",
+      "sha256": "e9952624cae06f21ca0ff4853acd640f96cc83aa41f557f3786f970e29672cb7"
+    }
+  ]
+}

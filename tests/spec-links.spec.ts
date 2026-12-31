@@ -4,6 +4,10 @@ async function waitReady(page: Page): Promise<void> {
   await page.waitForSelector('#boot-banner[hidden]', { timeout: 60_000, state: 'attached' });
 }
 
+async function useEngine(page: Page, engine: 'pyshacl' | 'shacler'): Promise<void> {
+  await page.locator('#engine-select').selectOption(engine);
+}
+
 async function waitViolations(page: Page): Promise<void> {
   await page.waitForFunction(
     () => document.querySelector('#conforms-banner')?.textContent?.includes('Does not conform'),
@@ -15,6 +19,7 @@ async function waitViolations(page: Page): Promise<void> {
 test('SPARQL constraint violations link to the SHACL 1.2 SPARQL spec', async ({ page }) => {
   await page.goto('.');
   await waitReady(page);
+  await useEngine(page, 'pyshacl');
   await page.locator('#examples-select').selectOption({ label: 'sh:sparql constraint' });
   await waitViolations(page);
 
@@ -30,6 +35,7 @@ test('SPARQL constraint violations link to the SHACL 1.2 SPARQL spec', async ({ 
 test('core constraint violations link to the SHACL 1.2 Core spec', async ({ page }) => {
   await page.goto('.');
   await waitReady(page);
+  await useEngine(page, 'pyshacl');
   await page.locator('#examples-select').selectOption({ label: 'sh:SPARQLRule' });
   await waitViolations(page);
 
@@ -43,7 +49,7 @@ test('core constraint violations link to the SHACL 1.2 Core spec', async ({ page
 test('an unknown constraint component gets no link', async ({ page }) => {
   await page.goto('.');
   await waitReady(page);
-  await waitReady(page);
+  await useEngine(page, 'pyshacl');
 
   // A custom SPARQL-based constraint component: its IRI is user-defined, so
   // it must render as plain text, never as a link.
@@ -71,3 +77,51 @@ test('an unknown constraint component gets no link', async ({ page }) => {
   expect(cards).toContain('Alice');
   await expect(page.locator('#tab-cards a.spec-link')).toHaveCount(0);
 });
+
+// The SHACL 1.2 components that only shacler reports. Each example below
+// violates every component listed for it, and each must link to the section
+// that defines the component: Core for the new Core 1.2 constraints, the
+// Node Expressions spec for the expression ones, SPARQL for sh:sparql.
+const CORE = 'https://www.w3.org/TR/shacl12-core/';
+const NODE_EXPR = 'https://www.w3.org/TR/shacl12-node-expr/';
+const SHACLER_LINKS: Array<[label: string, hrefs: string[]]> = [
+  ['sh:sparql constraint', ['https://www.w3.org/TR/shacl12-sparql/#sparql-constraints']],
+  ['Reifiers', [`${CORE}#ReifierShapeConstraintComponent`]],
+  [
+    'List constraints',
+    [
+      `${CORE}#MinListLengthConstraintComponent`,
+      `${CORE}#UniqueMembersConstraintComponent`,
+      `${CORE}#MemberShapeConstraintComponent`,
+    ],
+  ],
+  [
+    'Value conditions',
+    [
+      `${CORE}#SingleLineConstraintComponent`,
+      `${CORE}#RootClassConstraintComponent`,
+      `${CORE}#SubsetOfConstraintComponent`,
+      `${CORE}#SomeValueConstraintComponent`,
+    ],
+  ],
+  ['sh:uniqueValuesFor', [`${CORE}#UniqueValuesForConstraintComponent`]],
+  ['sh:expression', [`${NODE_EXPR}#ExpressionConstraintComponent`]],
+  ['sh:nodeByExpression', [`${NODE_EXPR}#NodeByExpressionConstraintComponent`]],
+];
+
+for (const [label, hrefs] of SHACLER_LINKS) {
+  test(`shacler: ${label} violations link to the spec sections`, async ({ page }) => {
+    await page.goto('.');
+    await waitReady(page);
+    await useEngine(page, 'shacler');
+    await page.locator('#examples-select').selectOption({ label });
+    await waitViolations(page);
+
+    for (const href of hrefs) {
+      const link = page.locator(`#tab-cards a.spec-link[href="${href}"]`).first();
+      await expect(link, href).toBeAttached();
+      await expect(link, href).toHaveAttribute('target', '_blank');
+      await expect(link, href).toHaveAttribute('rel', 'noreferrer noopener');
+    }
+  });
+}

@@ -11,6 +11,7 @@
     "preview": "vite preview",
     "vendor": "node scripts/vendor-pyodide.mjs && node scripts/verify-wheels.mjs",
     "fetch-wheels": "node scripts/fetch-wheels.mjs",
+    "build-shacler": "node scripts/build-shacler.mjs",
     "test": "playwright test"
   },
   "devDependencies": {
